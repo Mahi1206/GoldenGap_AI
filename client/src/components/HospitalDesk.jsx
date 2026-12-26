@@ -411,8 +411,6 @@ export default function HospitalDesk({
             Desktop Emergency Coordination Dashboard
           </div>
           <div className="portal-actions">
-            <a className="topbar-112" href="tel:112" aria-label="Call 112"><PhoneCall size={13} aria-hidden="true" /> 112</a>
-            <a className="topbar-108" href="tel:108" aria-label="Call 108"><PhoneCall size={13} aria-hidden="true" /> 108</a>
             <span className={`status-pill ${sseConnected ? "pill-synced" : "pill-offline"}`} aria-live="polite">
               {sseConnected ? "● Live" : "○ Offline"}
             </span>

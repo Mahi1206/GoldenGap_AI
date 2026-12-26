@@ -901,6 +901,24 @@ function validateHandoffAction(state, action) {
       }
       return { ok: true };
     }
+    case "INCIDENT_RESUBMIT": {
+      if (state.overallStatus === "CLOSED") {
+        return { ok: false, status: 409, error: "Cannot resubmit a closed incident" };
+      }
+      if (state.ambulance?.assigned) {
+        return { ok: false, status: 409, error: "Ambulance is already assigned to this incident" };
+      }
+      if (!state.hospitals || state.hospitals.length === 0) {
+        return { ok: false, status: 409, error: "No eligible trauma hospitals available to resubmit" };
+      }
+      if (
+        state.overallStatus !== "ALL_HOSPITALS_EXHAUSTED_CALL_108" &&
+        state.overallStatus !== "NO_TRAUMA_MATCH_CALL_108"
+      ) {
+        return { ok: false, status: 409, error: "Resubmit is only available after all hospitals time out or decline" };
+      }
+      return { ok: true };
+    }
     default:
       return { ok: false, status: 400, error: `Unknown action type: ${action.type}` };
   }
@@ -1122,6 +1140,27 @@ function advanceHandoff(state, action, nowMs) {
         step: "INCIDENT_CLOSED",
         status: "CLOSED",
         detail: action.reason || "Incident closed; exact coordinates redacted; audit timeline preserved"
+      });
+      break;
+    }
+    case "INCIDENT_RESUBMIT": {
+      state.hospitals = state.hospitals.map((h, idx) => ({
+        ...h,
+        handoffStatus: idx === 0 ? "SENT" : "STANDBY",
+        sentAtMs: idx === 0 ? ts : null,
+        deliveredAtMs: null,
+        acknowledgedAtMs: null,
+        declinedAtMs: null,
+        timedOutAtMs: null,
+        declineReason: null
+      }));
+      state.activeHospitalIndex = 0;
+      state.overallStatus = "AWAITING_HOSPITAL_ACK";
+      state.events.push({
+        atMs: ts,
+        step: "INCIDENT_RESUBMITTED",
+        status: "AWAITING_HOSPITAL_ACK",
+        detail: `Resubmitted SOS to #1 ${state.hospitals[0].name} without re-entering details`
       });
       break;
     }

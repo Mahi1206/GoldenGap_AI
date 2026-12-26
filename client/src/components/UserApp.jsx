@@ -94,6 +94,9 @@ export default function UserApp({
   sampleProfile,
   presets = {},
   onSaveProfile,
+  onSendOtp,
+  onVerifyOtp,
+  onResubmitSos,
   formState,
   setFormState,
   liveTriage,
@@ -157,6 +160,15 @@ export default function UserApp({
   const [confirmClose, setConfirmClose] = useState(false);
   const [duplicatePrompt, setDuplicatePrompt] = useState(null); // { match }
   const [savingProfile, setSavingProfile] = useState(false);
+
+  const [otpCode, setOtpCode] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
+  const [otpVerified, setOtpVerified] = useState(false);
+  const [demoOtpHint, setDemoOtpHint] = useState("");
+  const [otpError, setOtpError] = useState("");
+  const [resubmitting, setResubmitting] = useState(false);
 
   const timerRef = useRef(null);
   const autoSpokenIncRef = useRef(null);
@@ -297,6 +309,11 @@ export default function UserApp({
   function fillSampleProfile() {
     setFormErrors({});
     setSampleLoadedHint(true);
+    setOtpSent(false);
+    setOtpVerified(false);
+    setOtpCode("");
+    setDemoOtpHint("");
+    setOtpError("");
     setDraft({
       name: sampleProfile?.name || "Aarav Patel",
       blood: sampleProfile?.blood || "",
@@ -306,6 +323,46 @@ export default function UserApp({
       alt: "",
       consent: false // User must explicitly confirm consent checkbox
     });
+  }
+
+  async function handleSendOtp() {
+    const mob = draft.mob.trim();
+    if (!isValidIndianMobile(mob)) {
+      setOtpError("Enter a valid 10-digit Indian mobile number starting with 6–9 first.");
+      return;
+    }
+    setOtpError("");
+    setOtpSending(true);
+    try {
+      const res = await onSendOtp?.(mob);
+      if (res?.ok) {
+        setOtpSent(true);
+        setOtpVerified(false);
+        setDemoOtpHint(res.demoOtp ? `DEMO OTP (no live SMS gateway): ${res.demoOtp}` : "OTP sent via SMS to your family number.");
+      }
+    } finally {
+      setOtpSending(false);
+    }
+  }
+
+  async function handleVerifyOtp() {
+    const mob = draft.mob.trim();
+    const code = otpCode.replace(/\D/g, "");
+    if (!/^\d{6}$/.test(code)) {
+      setOtpError("Enter the 6-digit OTP code.");
+      return;
+    }
+    setOtpError("");
+    setOtpVerifying(true);
+    try {
+      const res = await onVerifyOtp?.(mob, code);
+      if (res?.ok && res?.verified) {
+        setOtpVerified(true);
+        setDemoOtpHint("");
+      }
+    } finally {
+      setOtpVerifying(false);
+    }
   }
 
   async function submitProfile(e) {
@@ -323,6 +380,8 @@ export default function UserApp({
     if (!rel) errs.rel = "Relationship is required.";
     if (!isValidIndianMobile(mob)) {
       errs.mob = "Enter a valid 10-digit Indian mobile number starting with 6–9.";
+    } else if (!otpVerified) {
+      errs.otp = "Please verify the family mobile number with OTP before saving.";
     }
     if (alt) {
       if (!isValidIndianMobile(alt)) {
@@ -712,10 +771,28 @@ export default function UserApp({
 
                   {isExhausted ? (
                     <div className="err-banner" role="alert">
-                      ✗ {incident.overallStatus === "NO_TRAUMA_MATCH_CALL_108"
-                        ? "No trauma-capable hospital matched."
-                        : "All sample hospitals timed out or declined."}{" "}
-                      Call 112 or 108 immediately!
+                      <div>
+                        ✗ {incident.overallStatus === "NO_TRAUMA_MATCH_CALL_108"
+                          ? "No trauma-capable hospital matched."
+                          : "All sample hospitals timed out or declined."}{" "}
+                        Call 112 or 108 immediately, or resubmit without re-entering details!
+                      </div>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ marginTop: 8 }}
+                        disabled={resubmitting}
+                        onClick={async () => {
+                          setResubmitting(true);
+                          try {
+                            await onResubmitSos?.();
+                          } finally {
+                            setResubmitting(false);
+                          }
+                        }}
+                      >
+                        {resubmitting ? "Resubmitting..." : "🔄 Resubmit Request to Hospitals"}
+                      </button>
                     </div>
                   ) : (
                     <div
@@ -1234,11 +1311,51 @@ export default function UserApp({
                     required
                     placeholder="e.g. 9800011223"
                     value={draft.mob}
-                    onChange={e => setDraft({ ...draft, mob: e.target.value.replace(/\D/g, "") })}
+                    onChange={e => {
+                      setDraft({ ...draft, mob: e.target.value.replace(/\D/g, "") });
+                      setOtpSent(false);
+                      setOtpVerified(false);
+                      setOtpCode("");
+                      setDemoOtpHint("");
+                      setOtpError("");
+                    }}
                   />
                 </div>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  style={{ width: "auto", padding: "6px 10px", fontSize: 12, marginBottom: 0 }}
+                  onClick={handleSendOtp}
+                  disabled={otpSending || otpVerified}
+                >
+                  {otpVerified ? "Verified ✓" : otpSending ? "Sending..." : otpSent ? "Resend OTP" : "Send OTP"}
+                </button>
               </div>
               {formErrors.mob && <div className="field-err" role="alert">{formErrors.mob}</div>}
+              {demoOtpHint && <div className="warn-banner" role="status">{demoOtpHint}</div>}
+              {otpSent && !otpVerified && (
+                <div className="row" style={{ marginBottom: 8, alignItems: "center" }}>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    placeholder="Enter 6-digit OTP"
+                    value={otpCode}
+                    onChange={e => setOtpCode(e.target.value.replace(/\D/g, ""))}
+                    style={{ flex: 1, padding: "8px 10px", borderRadius: 8, border: "1px solid var(--border)" }}
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ width: "auto", padding: "8px 14px", marginBottom: 0 }}
+                    onClick={handleVerifyOtp}
+                    disabled={otpVerifying}
+                  >
+                    {otpVerifying ? "Verifying..." : "Verify OTP"}
+                  </button>
+                </div>
+              )}
+              {(otpError || formErrors.otp) && <div className="field-err" role="alert">{otpError || formErrors.otp}</div>}
 
               <div className="field-group">
                 <Phone size={16} aria-hidden="true" />

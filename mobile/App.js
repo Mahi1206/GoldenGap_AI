@@ -491,7 +491,14 @@ function GoldenGapApp() {
   const [showDemoOptions, setShowDemoOptions] = useState(false);
   const [forceNoReplyFirst, setForceNoReplyFirst] = useState(false);
   const [forceSmsFail, setForceSmsFail] = useState(false);
-  const [autoSmsCompose, setAutoSmsCompose] = useState(false);
+  const [autoSmsCompose, setAutoSmsCompose] = useState(true);
+  const [otpCode, setOtpCode] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
+  const [otpVerified, setOtpVerified] = useState(false);
+  const [demoOtpHint, setDemoOtpHint] = useState("");
+  const [resubmitting, setResubmitting] = useState(false);
 
   // Incident & sync state
   const [countdown, setCountdown] = useState(null);
@@ -1208,10 +1215,84 @@ function GoldenGapApp() {
       alt: SAMPLE_FICTIONAL_PROFILE.alt || "",
       consent: false
     });
+    setOtpSent(false);
+    setOtpVerified(false);
+    setOtpCode("");
+    setDemoOtpHint("");
     Alert.alert(
       "Fictional Demo Profile Loaded",
-      "Sample fictional data filled. Please review and turn on the location-sharing consent switch explicitly before saving."
+      "Sample fictional data filled. Please verify the number via OTP and turn on consent before saving."
     );
+  }
+
+  async function sendProfileOtp() {
+    const cleanMob = draft.mob.trim();
+    if (!isValidIndianMobile(cleanMob)) {
+      Alert.alert("Invalid Mobile Number", "Enter a valid 10-digit Indian mobile number starting with 6–9 first.");
+      return;
+    }
+    setOtpSending(true);
+    try {
+      const { data } = await fetchWithTimeout(`${apiUrl}/api/profiles/otp/send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mob: cleanMob })
+      });
+      setOtpSent(true);
+      setOtpVerified(false);
+      if (data?.demoOtp) {
+        setDemoOtpHint(`DEMO OTP (no live SMS gateway): ${data.demoOtp}`);
+      } else {
+        setDemoOtpHint(`OTP sent via SMS to ${data?.maskedPhone || cleanMob}.`);
+      }
+    } catch (err) {
+      Alert.alert("OTP Send Failed", err?.message || "Could not send OTP. Check server connection.");
+    } finally {
+      setOtpSending(false);
+    }
+  }
+
+  async function verifyProfileOtp() {
+    const cleanMob = draft.mob.trim();
+    const code = otpCode.replace(/\D/g, "");
+    if (!/^\d{6}$/.test(code)) {
+      Alert.alert("Invalid OTP", "Enter the 6-digit OTP code.");
+      return;
+    }
+    setOtpVerifying(true);
+    try {
+      const { data } = await fetchWithTimeout(`${apiUrl}/api/profiles/otp/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mob: cleanMob, otp: code })
+      });
+      if (data?.verified) {
+        setOtpVerified(true);
+        setDemoOtpHint("");
+        Alert.alert("Verified", "Emergency contact mobile number verified via OTP.");
+      }
+    } catch (err) {
+      Alert.alert("Verification Failed", err?.message || "Incorrect or expired OTP.");
+    } finally {
+      setOtpVerifying(false);
+    }
+  }
+
+  async function resubmitSos() {
+    if (!incident?.id || resubmitting) return;
+    setResubmitting(true);
+    try {
+      const { data } = await fetchWithTimeout(`${apiUrl}/api/incidents/${incident.id}/resubmit`, {
+        method: "POST"
+      });
+      if (data?.incident) setIncident(data.incident);
+      if (typeof data?.slaRemainingSec === "number") setSlaRemainingSec(data.slaRemainingSec);
+      Alert.alert("Resubmitted", `Incident ${incident.id} resubmitted to trauma hospitals.`);
+    } catch (err) {
+      Alert.alert("Resubmit Failed", err?.message || "Could not resubmit incident.");
+    } finally {
+      setResubmitting(false);
+    }
   }
 
   async function saveProfile() {
@@ -1228,6 +1309,13 @@ function GoldenGapApp() {
       Alert.alert(
         "Invalid Mobile Number",
         "Enter a valid 10-digit Indian mobile number starting with 6–9 (no repeated identical digits)."
+      );
+      return;
+    }
+    if (!otpVerified) {
+      Alert.alert(
+        "OTP Verification Required",
+        "Tap Send OTP and verify the 6-digit OTP sent to your emergency contact number before saving."
       );
       return;
     }
@@ -1662,8 +1750,19 @@ function GoldenGapApp() {
                       : "✗ All Hospitals Timed Out / Declined — Call 112 / 108 Now"}
                   </Text>
                   <Text style={styles.exhaustedSub}>
-                    No sample hospital acknowledged this SOS. Call official emergency services immediately using the buttons above.
+                    No sample hospital acknowledged this SOS. Call official emergency services immediately or resubmit below without re-entering details.
                   </Text>
+                  <TouchableOpacity
+                    style={[styles.btn, { marginTop: 8, marginBottom: 0 }]}
+                    onPress={resubmitSos}
+                    disabled={resubmitting}
+                    accessibilityRole="button"
+                    accessibilityLabel="Resubmit request to hospitals"
+                  >
+                    <Text style={styles.btnTxt}>
+                      {resubmitting ? "Resubmitting..." : "🔄 Resubmit Request to Hospitals"}
+                    </Text>
+                  </TouchableOpacity>
                 </View>
               )}
 
@@ -2268,15 +2367,53 @@ function GoldenGapApp() {
                   Current saved contact: {profile.maskedMob}. Re-enter 10-digit mobile to save updates.
                 </Text>
               ) : null}
-              <TextInput
-                style={styles.input}
-                placeholder="e.g., 98XXXXXXXX (stored masked on server)"
-                keyboardType="phone-pad"
-                maxLength={10}
-                value={draft.mob}
-                onChangeText={v => setDraft(d => ({ ...d, mob: v.replace(/\D/g, "") }))}
-                accessibilityLabel="Primary emergency contact mobile number"
-              />
+              <View style={styles.row}>
+                <TextInput
+                  style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                  placeholder="e.g., 98XXXXXXXX (stored masked on server)"
+                  keyboardType="phone-pad"
+                  maxLength={10}
+                  value={draft.mob}
+                  onChangeText={v => {
+                    setDraft(d => ({ ...d, mob: v.replace(/\D/g, "") }));
+                    setOtpSent(false);
+                    setOtpVerified(false);
+                    setOtpCode("");
+                    setDemoOtpHint("");
+                  }}
+                  accessibilityLabel="Primary emergency contact mobile number"
+                />
+                <TouchableOpacity
+                  style={[styles.btn, otpVerified ? styles.btnOk : styles.btnOutline, { paddingHorizontal: 12, marginVertical: 0 }]}
+                  onPress={sendProfileOtp}
+                  disabled={otpSending || otpVerified}
+                >
+                  <Text style={otpVerified ? styles.btnTxt : styles.btnOutlineTxt}>
+                    {otpVerified ? "Verified ✓" : otpSending ? "..." : otpSent ? "Resend" : "Send OTP"}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              {demoOtpHint ? <Text style={styles.tinyNote}>{demoOtpHint}</Text> : null}
+              {otpSent && !otpVerified ? (
+                <View style={[styles.row, { marginTop: 6 }]}>
+                  <TextInput
+                    style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                    placeholder="Enter 6-digit OTP"
+                    keyboardType="number-pad"
+                    maxLength={6}
+                    value={otpCode}
+                    onChangeText={v => setOtpCode(v.replace(/\D/g, ""))}
+                    accessibilityLabel="OTP verification code input"
+                  />
+                  <TouchableOpacity
+                    style={[styles.btn, { paddingHorizontal: 14, marginVertical: 0 }]}
+                    onPress={verifyProfileOtp}
+                    disabled={otpVerifying}
+                  >
+                    <Text style={styles.btnTxt}>{otpVerifying ? "..." : "Verify OTP"}</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
 
               <Text style={styles.fieldLbl}>Alternate Contact Mobile (Optional)</Text>
               <TextInput
@@ -2823,6 +2960,7 @@ const styles = StyleSheet.create({
     marginVertical: 4
   },
   btnRed: { backgroundColor: "#dc2626" },
+  btnOk: { backgroundColor: "#15803d" },
   btnOutline: { backgroundColor: "#fff", borderWidth: 1, borderColor: "#cbd5e1" },
   btnGrey: { backgroundColor: "#475569" },
   btnTxt: { color: "#fff", fontWeight: "700", fontSize: 14 },

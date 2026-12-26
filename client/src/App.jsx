@@ -686,6 +686,52 @@ export default function App() {
     } catch {}
   }
 
+  async function sendProfileOtp(mob) {
+    setErrorMsg("");
+    try {
+      return await apiFetch("/api/profiles/otp/send", {
+        method: "POST",
+        body: JSON.stringify({ mob })
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function verifyProfileOtp(mob, otp) {
+    setErrorMsg("");
+    try {
+      return await apiFetch("/api/profiles/otp/verify", {
+        method: "POST",
+        body: JSON.stringify({ mob, otp })
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function resubmitSos(targetInc = userIncident) {
+    if (!targetInc?.id) return null;
+    setErrorMsg("");
+    try {
+      const data = await apiFetch(`/api/incidents/${encodeURIComponent(targetInc.id)}/resubmit`, {
+        method: "POST"
+      });
+      if (data?.incident) {
+        setUserIncident(data.incident);
+        if (deskIncident?.id === data.incident.id) setDeskIncident(data.incident);
+        if (typeof data.slaRemainingSec === "number") {
+          setSlaById(prev => ({ ...prev, [data.incident.id]: data.slaRemainingSec }));
+          setSlaRemainingSec(data.slaRemainingSec);
+        }
+        setNoticeMsg(`Incident ${data.incident.id} resubmitted to trauma hospitals.`);
+      }
+      return data?.incident || null;
+    } catch {
+      return null;
+    }
+  }
+
   async function ackAssign(incId = deskIncident?.id) {
     if (!incId) return null;
     setErrorMsg("");
@@ -1048,6 +1094,9 @@ export default function App() {
       sampleProfile={sampleProfile}
       presets={presets}
       onSaveProfile={saveProfile}
+      onSendOtp={sendProfileOtp}
+      onVerifyOtp={verifyProfileOtp}
+      onResubmitSos={() => resubmitSos(userIncident)}
       formState={formState}
       setFormState={setFormState}
       liveTriage={liveTriage}

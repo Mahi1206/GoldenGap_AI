@@ -11,6 +11,7 @@ import {
   SCENARIO_PRESETS,
   AMBULANCE_STATUSES,
   isValidCoord,
+  maskPhone,
   sanitizeProfile,
   analyzeIncident,
   rankHospitals,
@@ -185,6 +186,7 @@ function createApp(options = {}) {
   // Transient server-internal phone store for ad-hoc SOS payloads (never persisted in data_json or returned over HTTP/SSE)
   const ephemeralPhones = new Map();
   const sseClients = new Set();
+  const pendingOtps = new Map();
 
   const redactedSampleProfile = sanitizeProfile({
     ...SAMPLE_FICTIONAL_PROFILE,
@@ -643,6 +645,62 @@ function createApp(options = {}) {
     req.on("error", () => sseClients.delete(res));
   });
 
+  app.post("/api/profiles/otp/send", writeLimiter.middleware, async (req, res, next) => {
+    try {
+      const mob = String(req.body?.mob || "").replace(/\D/g, "");
+      if (!isValidIndianMobile(mob)) {
+        return res.status(400).json({ error: "Valid 10-digit Indian mobile number starting with 6-9 is required." });
+      }
+      const code = String(crypto.randomInt(100000, 1000000));
+      pendingOtps.set(mob, {
+        code,
+        expiresAtMs: Date.now() + 5 * 60 * 1000,
+        verified: false,
+        attempts: 0
+      });
+      const msg = `GoldenGap AI verification OTP: ${code}. Valid for 5 minutes.`;
+      const gw = await dispatchFamilySms({ toPhone: mob, message: msg, language: "en" });
+      res.json({
+        ok: true,
+        maskedPhone: maskPhone(mob),
+        simulated: Boolean(gw.simulated),
+        provider: gw.provider,
+        ...(gw.simulated ? { demoOtp: code } : {})
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/profiles/otp/verify", writeLimiter.middleware, (req, res) => {
+    const mob = String(req.body?.mob || "").replace(/\D/g, "");
+    const otp = String(req.body?.otp || "").replace(/\D/g, "");
+    if (!isValidIndianMobile(mob)) {
+      return res.status(400).json({ error: "Valid 10-digit Indian mobile number is required." });
+    }
+    if (!/^\d{6}$/.test(otp)) {
+      return res.status(400).json({ error: "Enter the 6-digit OTP code." });
+    }
+    const entry = pendingOtps.get(mob);
+    if (!entry) {
+      return res.status(400).json({ error: "No OTP requested for this number. Tap Send OTP first." });
+    }
+    if (Date.now() > entry.expiresAtMs) {
+      pendingOtps.delete(mob);
+      return res.status(400).json({ error: "OTP expired. Please request a new OTP." });
+    }
+    entry.attempts += 1;
+    if (entry.attempts > 5) {
+      pendingOtps.delete(mob);
+      return res.status(429).json({ error: "Too many failed OTP attempts. Please request a new OTP." });
+    }
+    if (entry.code !== otp) {
+      return res.status(400).json({ error: "Incorrect OTP code. Please check and retry." });
+    }
+    entry.verified = true;
+    res.json({ ok: true, verified: true, maskedPhone: maskPhone(mob) });
+  });
+
   app.post("/api/profiles", writeLimiter.middleware, (req, res) => {
     const p = req.body || {};
     const name = String(p.name || "").trim();
@@ -1041,6 +1099,21 @@ function createApp(options = {}) {
     } catch (err) {
       next(err);
     }
+  });
+
+  app.post("/api/incidents/:id/resubmit", writeLimiter.middleware, (req, res) => {
+    const inc = activeIncidents.find(i => i.id === req.params.id);
+    if (!inc) return res.status(404).json({ error: "Incident not found" });
+
+    const check = validateHandoffAction(inc, { type: "INCIDENT_RESUBMIT" });
+    if (!check.ok) return res.status(check.status).json({ error: check.error });
+
+    cancelSlaAndDelivery(inc.id);
+    advanceHandoff(inc, { type: "INCIDENT_RESUBMIT" });
+    scheduleDeliveryTick(inc);
+    startSlaTimer(inc, defaultSlaSec);
+    persistAndBroadcast(inc);
+    res.json({ incident: inc, slaRemainingSec: getRuntimeSnapshot(inc.id).slaRemainingSec });
   });
 
   app.post("/api/incidents/:id/close", writeLimiter.middleware, requireCoordinatorAuth, (req, res) => {

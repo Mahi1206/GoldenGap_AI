@@ -1606,7 +1606,93 @@ async function runApiTests() {
   }
   passApi("API25");
 
-  console.log(`  - Node.js + SQLite API Integration: ${apiPassed}/25 passed`);
+  // API26: Profile OTP send/verify flow (simulated demoOtp, bad code rejection, valid verify)
+  const otpSrv = await startTempServer({ dbPath: ":memory:", slaSec: 8 });
+  try {
+    const sendBad = await fetch(`${otpSrv.baseUrl}/api/profiles/otp/send`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mob: "12345" })
+    });
+    assert.strictEqual(sendBad.status, 400);
+
+    const sendOk = await fetch(`${otpSrv.baseUrl}/api/profiles/otp/send`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mob: "9876543210" })
+    });
+    assert.strictEqual(sendOk.status, 200);
+    const sendData = await sendOk.json();
+    assert.strictEqual(sendData.ok, true);
+    assert.strictEqual(sendData.simulated, true);
+    assert(/^\d{6}$/.test(sendData.demoOtp), "Expected 6-digit demoOtp in simulated mode");
+
+    const verBad = await fetch(`${otpSrv.baseUrl}/api/profiles/otp/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mob: "9876543210", otp: "000000" === sendData.demoOtp ? "111111" : "000000" })
+    });
+    assert.strictEqual(verBad.status, 400);
+
+    const verOk = await fetch(`${otpSrv.baseUrl}/api/profiles/otp/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mob: "9876543210", otp: sendData.demoOtp })
+    });
+    assert.strictEqual(verOk.status, 200);
+    const verData = await verOk.json();
+    assert.strictEqual(verData.verified, true);
+  } finally {
+    await otpSrv.close();
+  }
+  passApi("API26");
+
+  // API27: Exhaust all hospitals via decline, then resubmit without re-entering details
+  const resubSrv = await startTempServer({ dbPath: ":memory:", slaSec: 15 });
+  try {
+    const cr = (await (await fetch(`${resubSrv.baseUrl}/api/incidents`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        here: { lat: 22.56, lon: 72.94 },
+        gpsReal: true,
+        consent: true,
+        manualLandmark: "Anand Bypass Test",
+        profile: SAMPLE_FICTIONAL_PROFILE
+      })
+    })).json()).incident;
+
+    // Resubmit while still awaiting ack should fail with 409
+    const earlyResub = await fetch(`${resubSrv.baseUrl}/api/incidents/${cr.id}/resubmit`, { method: "POST" });
+    assert.strictEqual(earlyResub.status, 409);
+
+    // Decline every hospital to reach ALL_HOSPITALS_EXHAUSTED_CALL_108
+    for (let i = 0; i < cr.hospitals.length; i++) {
+      const dec = await fetch(`${resubSrv.baseUrl}/api/incidents/${cr.id}/decline`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "ED full" })
+      });
+      assert.strictEqual(dec.status, 200);
+    }
+    const exh = (await (await fetch(`${resubSrv.baseUrl}/api/incidents/${cr.id}`)).json()).incident;
+    assert.strictEqual(exh.overallStatus, "ALL_HOSPITALS_EXHAUSTED_CALL_108");
+
+    // Resubmit resets hospitals to SENT/STANDBY and preserves details/history
+    const resubRes = await fetch(`${resubSrv.baseUrl}/api/incidents/${cr.id}/resubmit`, { method: "POST" });
+    assert.strictEqual(resubRes.status, 200);
+    const resubData = await resubRes.json();
+    assert.strictEqual(resubData.incident.overallStatus, "AWAITING_HOSPITAL_ACK");
+    assert.strictEqual(resubData.incident.activeHospitalIndex, 0);
+    assert.strictEqual(resubData.incident.hospitals[0].handoffStatus, "SENT");
+    assert.strictEqual(resubData.incident.manualLandmark, "Anand Bypass Test");
+    assert(resubData.incident.events.some(e => e.step === "INCIDENT_RESUBMITTED"));
+  } finally {
+    await resubSrv.close();
+  }
+  passApi("API27");
+
+  console.log(`  - Node.js + SQLite API Integration: ${apiPassed}/27 passed`);
   console.log(`All ${logicPassed + apiPassed} tests passed`);
   });
 }

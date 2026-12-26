@@ -102,6 +102,42 @@ export function createDatabase(dbPath = "./data/goldengap.db") {
   ensureColumn("hospital_handoffs", "declined_or_timed_out_at_ms", "INTEGER");
   ensureColumn("hospital_handoffs", "decline_reason", "TEXT");
 
+  // Migrate legacy hospital_handoffs table where eta_min was NOT NULL
+  const handoffCols = db.prepare(`PRAGMA table_info(hospital_handoffs)`).all();
+  const etaCol = handoffCols.find(c => c.name === "eta_min");
+  if (etaCol && etaCol.notnull === 1) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE hospital_handoffs_new (
+        incident_id TEXT NOT NULL,
+        hospital_id TEXT NOT NULL,
+        hospital_name TEXT NOT NULL,
+        handoff_status TEXT NOT NULL,
+        eta_min INTEGER,
+        sent_at_ms INTEGER,
+        delivered_at_ms INTEGER,
+        acknowledged_at_ms INTEGER,
+        declined_or_timed_out_at_ms INTEGER,
+        decline_reason TEXT,
+        updated_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (incident_id, hospital_id)
+      );
+      INSERT INTO hospital_handoffs_new (
+        incident_id, hospital_id, hospital_name, handoff_status, eta_min,
+        sent_at_ms, delivered_at_ms, acknowledged_at_ms, declined_or_timed_out_at_ms,
+        decline_reason, updated_at_ms
+      )
+      SELECT
+        incident_id, hospital_id, hospital_name, handoff_status, eta_min,
+        sent_at_ms, delivered_at_ms, acknowledged_at_ms, declined_or_timed_out_at_ms,
+        decline_reason, updated_at_ms
+      FROM hospital_handoffs;
+      DROP TABLE hospital_handoffs;
+      ALTER TABLE hospital_handoffs_new RENAME TO hospital_handoffs;
+      COMMIT;
+    `);
+  }
+
   ensureColumn("false_alarm_cancellations", "elapsed_before_cancel_ms", "INTEGER");
 
   // Migrate older incidents table where lat/lon were NOT NULL so redacted/GPS-less incidents store NULL safely
