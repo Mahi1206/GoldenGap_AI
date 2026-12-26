@@ -1,83 +1,86 @@
-This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
+# GoldenGap AI — Mobile App (`mobile/`)
 
-## Expo has changed — do not trust your training data
+This directory contains the Expo / React Native mobile app for GoldenGap AI (Expo SDK `~58.1.5`, React `19.3.0`, React Native `0.88.2`, JavaScript).
 
-Expo ships breaking changes every SDK release. APIs you remember are likely renamed, moved, or removed. Before writing any code that touches an Expo SDK, Expo Services, or React Native API:
+> **Keep Expo Go compatible:** Do not install native libraries that require a custom dev client unless you explicitly intend to leave Expo Go. All current dependencies in `mobile/package.json` run inside Expo Go for SDK 58.
 
-1. Run `npx @expo/agent-cli docs:search <query>`.
-2. If the CLI can't find docs for this SDK, use the major version of `expo` in `package.json` to fetch `https://docs.expo.dev/versions/v<major>.0.0/`.
-3. For anything else, fetch https://docs.expo.dev/llms.txt — an index of all Expo docs with corrections to common LLM misconceptions. Follow its links to the specific page you need; never answer from memory.
+## Actual Architecture (No Expo Router)
 
-## Navigation & Routing
+This app does **not** use `expo-router`, TypeScript, or `src/app/`.
 
-- Use **Expo Router** for all navigation. Routes live in `src/app/` — every file there is a screen, `_layout.tsx` files define navigators. Keep non-route code (components, hooks, utils) outside `src/app/`.
-- Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`.
-- Docs: https://docs.expo.dev/router/introduction.md
+```text
+mobile/
+├── index.js          # Entry point: calls registerRootComponent(App)
+├── App.js            # Single-file UI & state machine (screens, tabs, sync, SMS/voice/GPS)
+├── app.json          # Expo app manifest (splash, permissions, iOS schemes, adaptive icon)
+├── metro.config.js   # Adds repo root to watchFolders so App.js can import ../logic.js
+├── package.json      # Expo SDK 58 + bundled native modules (Expo Go compatible)
+├── assets/           # App icons and splash-icon.png
+└── AGENTS.md         # This guide
+```
 
-## Expo Services
+### Shared Domain Logic
 
-- Use Expo Build (`eas build`, formerly EAS Build) to build and sign the app in the cloud without local Xcode or Android Studio.
-- Use Expo Submit (`eas submit`, formerly EAS Submit) to submit builds to the app stores.
-- Use Expo Update (`eas update`, formerly EAS Update) to ship over-the-air updates.
+`mobile/App.js` imports shared emergency logic directly from the repository root (`../logic.js`) via `metro.config.js` (`config.watchFolders = [workspaceRoot]` and `config.resolver.nodeModulesPaths`). Do not duplicate `analyzeIncident` or sample constants inside `mobile/`.
 
-Run EAS CLI as `bunx eas-cli <command>` in Bun projects or `npx eas-cli@latest <command>` otherwise. Use that form wherever the docs show `eas <command>`.
-Docs: https://docs.expo.dev/eas/index.md
+### Screens & State Flow (in `mobile/App.js`)
 
-## Rules
+- **Persistent emergency header:** Displays app identity, live server sync pill (always visible, including during Active SOS), demo-mode notice, and always-available **Call 112** / **Call 108** buttons (`tel:112`, `tel:108`) that never wait for any form.
+- **Screen A — User Registration:** Full name, optional blood group (all 8 groups + `"Not specified"`), emergency contact name, relationship, 10-digit Indian mobile (`^[6-9]\d{9}$`, rejecting repeated digits), optional alternate phone, and explicit location-sharing consent toggle (`"Share your location ONLY during an active SOS"`, default `false`). Sends `POST /api/profiles` and stores only the redacted server profile (`maskedMob`, `maskedAlt`) in `gg_profile`.
+- **Screen 3 — Incident Details & Live Triage:** Reporter role (`self` / `other`), on-demand foreground GPS (never requested on mount; handles `here: null, gpsReal: false` cleanly), manual landmark, `affectedPersons` (default `"unknown"`), road type (`highway` / `rural`), quick-tap triage chips (`unconscious`, `bleeding`, `trapped`, `multiVictim`, `helmetless`), note field (OS keyboard dictation supported; no fake built-in STT), live `analyzeIncident` explainability card, collapsible **Demo Simulation Options** (timeout/SMS-fail simulation toggles and explicit demo corridor presets), and opt-in native SMS composer toggle (default `false`).
+- **Screen B — 4-Second SOS Countdown:** Allows cancelling false alarms via `POST /api/incidents/cancelled` (honestly reports offline status if server is unreachable).
+- **Active SOS (5 tabs):**
+  1. `Status`: Severity badge (`CRITICAL` / `URGENT` / `STANDARD`), live explainability reasons, `Sent → Delivered → Acknowledged → Assigned` stepper with `HH:MM:SS` timestamps, separate amber Escalated badge on prior timeouts/declines, `slaRemainingSec` countdown, red banner for `ALL_HOSPITALS_EXHAUSTED_CALL_108` / `NO_TRAUMA_MATCH_CALL_108`, relative SVG route map (guards null/redacted coords), manual landmark update (`POST /api/incidents/:id/location`), witness merge/separate action (`POST /api/incidents/:id/witness`), and confirmed `Close SOS` (`POST /api/incidents/:id/close`).
+  2. `Family Alert`: Displays **only** `maskedPhone`, red `✗` banner on SMS failure with `failureReason`, `voiceStatus`, and `voiceMode`, EN/HI/GU selector, automatic one-shot `expo-speech` TTS fallback when SMS fails (with `en-US` fallback on TTS error), and explicit opt-in native SMS composer button using `reports[voiceLang]`.
+  3. `Hospitals`: Trauma-weighted ranked hospitals (`DEMO DATA`, `traumaLevel`, `rankCost`, `icuBeds`, `ackRate`, `roadKm`, `etaMin`, color-coded `handoffStatus`) plus `excludedHospitals` labeled as excluded non-trauma primary clinics.
+  4. `Ambulance`: All 6 stages (`Requested → Accepted → Assigned → En route → Arrived → Completed`), honest `"Awaiting Hospital Ack"` before assignment, dynamic remaining ETA from `ambProgress`, `(Simulated)` badge, and relative route map.
+  5. `Audit Log`: Chronological server event timeline (`HH:MM:SS`, `+elapsed s`, step, status, detail).
+- **Screen E — Last Closed Audit Log:** Persists the most recently closed incident summary/timeline in `AsyncStorage` (`gg_last_closed_incident`) so post-close review remains available after closing SOS locally or remotely.
 
-- If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
-- Expo Go only includes its bundled native modules. After adding a library, run `npx @expo/agent-cli status` to learn whether the app is compatible with Expo Go or needs a development build.
-- Install packages with `npx @expo/agent-cli install <package>`, never with npm, yarn, pnpm, or bun add. It resolves SDK-compatible versions.
-- Before you declare a task done, run `npx @expo/agent-cli typecheck` and `npx @expo/agent-cli lint`.
-- Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies.
+## Privacy & Data Handling Rules
 
-<!-- BEGIN EXPO AGENT CLI MANAGED BLOCK -->
-<!-- Generated by `npx @expo/agent-cli agents:setup`. Everything inside the markers is overwritten on the next run. -->
+- Never render raw `mob` or `alt` phone numbers anywhere in UI text, buttons, or alerts.
+- `AsyncStorage` keys are separated cleanly:
+  - `gg_profile`: Redacted profile returned by `/api/profiles` (`id`, `name`, `blood`, `fam`, `rel`, `consent`, `consentAtMs`, `maskedMob`, `maskedAlt`).
+  - `gg_local_sms_target`: Optional local-only phone digits kept solely for invoking the user's native SMS composer (`expo-sms` / `sms:`) and payload submission; never displayed in UI.
+  - `gg_active_incident_id`: Tracks **this device's** active incident so `GET /api/incidents/current?incidentId=<id>` is not hidden when `HospitalDesk` inspects another incident.
+  - `gg_last_closed_incident`: Preserves the last closed audit timeline for post-close viewing.
+  - `gg_api_url`: Persisted backend URL (validated `http://` or `https://`, trailing slashes stripped).
+
+## Networking & Android Cleartext Note
+
+- **Local LAN testing (Expo Go):** `detectDefaultApiUrl()` derives the host from Expo's `hostUri` (with safe IPv6 bracketing) and falls back to `http://10.0.2.2:3000` on Android emulator or `http://localhost:3000` elsewhere. Plain `http://<laptop-ip>:3000` works inside Expo Go for local hackathon demos.
+- **Standalone Android builds (Android 9+):** Release APKs block cleartext `http://` traffic by default via Android Network Security Policy. In production, always serve the backend over **HTTPS / TLS** with authentication enabled (`COORDINATOR_API_KEY` + user auth). Only enable cleartext HTTP (`usesCleartextTraffic` via `expo-build-properties` in a custom dev build) for isolated local LAN development, never in production.
+- **iOS URL schemes:** `app.json` declares `LSApplicationQueriesSchemes: ["tel", "sms"]` for `Linking.openURL` dialer and SMS composer fallbacks.
 
 ## Commands
 
-For the operations listed below, use `@expo/agent-cli` in place of the equivalent commands elsewhere in this file or in loaded skills. Use `bunx` instead of `npx` when `bun.lock` is present.
+Run from `d:\Github\GoldenGap_AI\mobile`:
 
-- `npx @expo/agent-cli status` — the SDK version, the native directories, whether Expo Go can run the app, and suggested next steps
-- `npx @expo/agent-cli install <pkg>` — install a package at the version this SDK wants, and report what it changes natively. `install --fix` repairs incompatible versions.
-- `npx @expo/agent-cli dev --ios` (or `--android` or `--web`) — get the app onto a device: it prints the plan, then runs it, and builds only when the project needs a build. Add `--plan` to print the steps without running them.
-- If Metro is running when you add a platform-specific file (such as `*.web.ts`) or add, edit, or remove Metro config, run `npx @expo/agent-cli dev:stop` and repeat the original dev or start command before checking the app.
-- `npx @expo/agent-cli smoke --ios` (or `--android`) — the gate before you are done: the dev server bundles, the app is up, and nothing threw. It also saves a screenshot of the app and prints its path; open it to check what the screen shows.
+```powershell
+# Install exact lockfile dependencies
+npm ci
 
-For everything else, run `npx @expo/agent-cli help workflow`: the other commands in order, the exit codes, and the `--json` contract. `npx @expo/agent-cli help <command>` gives the options and examples of one command.
+# Start Expo dev server (Expo Go)
+npm start
 
-## Expo docs
+# Verify JS/Android production bundle export (clean up temp output afterwards)
+npx expo export --platform android --output-dir .expo-verify
+Remove-Item -Recurse -Force .expo-verify
+```
 
-- `npx @expo/agent-cli docs:search <query>` detects the project’s SDK, downloads missing docs, and returns ranked matches with local file paths and line numbers.
-- `npx @expo/agent-cli docs:sync` downloads or refreshes the docs without a search.
+There is no TypeScript or ESLint configuration in `mobile/` — verify changes with `npx expo export --platform android --output-dir .expo-verify` and real device / Expo Go smoke testing when available.
 
-Both commands print the docs root and the selected SDK’s API reference directory. Skip other SDKs under `versions/`. Prefer local files over web requests. For `https://docs.expo.dev/<path>.md`, open `<path>.md` under the docs root.
+## Installed Dependencies (`mobile/package.json`)
 
-## Devices
+- `expo` (`~58.1.5`), `react` (`19.3.0`), `react-native` (`0.88.2`)
+- `@react-native-async-storage/async-storage` (`2.2.0`)
+- `expo-constants` (`~58.0.16`)
+- `expo-location` (`~58.0.24`)
+- `expo-sms` (`~58.0.3`)
+- `expo-speech` (`~58.0.4`)
+- `expo-status-bar` (`~58.0.6`)
+- `react-native-safe-area-context` (`~5.11.1`)
+- `react-native-svg` (`15.16.0`)
 
-Each worktree gets its own device: `dev` and `smoke` create or reuse a simulator or emulator bound to this worktree, and `navigate` and the `runtime:*` commands use that device. Agents in parallel worktrees do not share one.
-Run `npx @expo/agent-cli dev --ios` (or `--android`) before `navigate`, `runtime:reload` or `runtime:stop`, or they refuse with `NO_BOUND_DEVICE` and name the command. Never boot, shut down or delete a simulator named `agent-cli …` yourself, and never kill an emulator instance started with `-read-only`; it may be bound to another worktree.
-
-## Expo skills
-
-For work on Expo apps or Expo Services, start with the `expo-overview` skill. If unavailable, ask the user whether to run `npx @expo/agent-cli agents:setup` to install Expo skills for their user account. Then read any relevant package skills listed below.
-
-<!-- BEGIN EXPO PACKAGE SKILLS -->
-
-## Package skills
-
-No package skills are available.
-
-Run `npx @expo/agent-cli skills:sync` after changing dependencies to refresh this index. Run `npx @expo/agent-cli skills:list` to see available package skills.
-
-<!-- END EXPO PACKAGE SKILLS -->
-
-Commands end with a `Suggested next:` section — suggested follow-up commands, not required steps. Run one only when it serves your current goal.
-
-## Feedback
-
-If an Expo tool, skill, or doc leaves you guessing, forces a workaround, or gives incorrect guidance, offer to send feedback with `npx @expo/agent-cli feedback`.
-
-Never include secrets or personal data. Show the user the message and get their consent before sending. If they decline, do not ask again this session.
-
-<!-- END EXPO AGENT CLI MANAGED BLOCK -->
+Prefer upgrading packages via `npx expo install <package>` when updating the SDK so versions stay aligned with Expo Go. If `ios/` or `android/` folders do not exist, configure native behavior in `app.json` rather than generating native folders manually.

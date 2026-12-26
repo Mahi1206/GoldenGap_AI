@@ -4,9 +4,12 @@
   "type": "module",
   "description": "GoldenGap AI — React + Node.js emergency crash handoff and trauma-matching PoC for the Anand-Nadiad corridor.",
   "main": "server.js",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "scripts": {
-    "start": "node server.js",
-    "dev": "concurrently -k -n API,WEB -c blue,green \"node server.js\" \"npm --prefix client run dev\"",
+    "start": "node --env-file-if-exists=.env server.js",
+    "dev": "concurrently -k -n API,WEB -c blue,green \"node --env-file-if-exists=.env server.js\" \"npm --prefix client run dev\"",
     "mobile": "npm --prefix mobile start",
     "build": "npm --prefix client run build",
     "test": "node test.js",

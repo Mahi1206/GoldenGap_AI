@@ -6,10 +6,19 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0b254d"
+    },
     "ios": {
       "supportsTablet": true,
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "GoldenGap AI shares your GPS location only during an active SOS emergency."
+        "NSLocationWhenInUseUsageDescription": "GoldenGap AI shares your GPS location only during an active SOS emergency.",
+        "LSApplicationQueriesSchemes": [
+          "tel",
+          "sms"
+        ]
       }
     },
     "android": {
@@ -27,6 +36,9 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "androidCleartextNote": "LAN HTTP (http://<laptop-ip>:3000) works in Expo Go for local demo testing only. Standalone Android 9+ release APKs block cleartext HTTP by default; use HTTPS/TLS in production or configure usesCleartextTraffic via a dev build config plugin only for isolated LAN testing."
     }
   }
 }

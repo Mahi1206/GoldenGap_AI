@@ -3,6 +3,10 @@ client/node_modules/
 mobile/node_modules/
 mobile/.expo/
 data/
+*.db
+*.db-wal
+*.db-shm
 .env
+.env.local
 .DS_Store
 *.log
